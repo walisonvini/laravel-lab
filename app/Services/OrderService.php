@@ -2,8 +2,12 @@
 
 namespace App\Services;
 
+use DomainException;
+
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+
+use App\Enums\OrderStatus;
 
 use App\Models\Customer;
 use App\Models\Order;
@@ -62,16 +66,46 @@ class OrderService
 
             $order = Order::create([
                 'customer_id' => $customer->id,
+                'status' => OrderStatus::Pending,
                 'subtotal' => $subtotal,
                 'shipping_cost' => 0,
                 'total' => $subtotal,
             ]);
 
             $order->items()->createMany($orderItems);
+            $order->statusHistories()->create(['to_status' => OrderStatus::Pending]);
 
             return $order;
         });
 
         return $order->refresh()->load('items');
+    }
+
+    /**
+     * Move the order to a new status and record the change in its history.
+     *
+     * @throws DomainException
+     */
+    public function changeStatus(Order $order, OrderStatus $status, ?string $reason = null): Order
+    {
+        $currentStatus = $order->status;
+
+        if (!$currentStatus->canTransitionTo($status)) {
+            throw new DomainException(
+                "Order {$order->id} cannot move from {$currentStatus->value} to {$status->value}."
+            );
+        }
+
+        DB::transaction(function () use ($order, $currentStatus, $status, $reason): void {
+            $order->update(['status' => $status]);
+
+            $order->statusHistories()->create([
+                'from_status' => $currentStatus,
+                'to_status' => $status,
+                'reason' => $reason,
+            ]);
+        });
+
+        return $order;
     }
 }
